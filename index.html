@@ -409,8 +409,48 @@ let sensitivity = 'normal';
 try { const sv = localStorage.getItem('neon_racer_sensitivity'); if (sv && STEER_SPEEDS[sv]) sensitivity = sv; } catch (e) {}
 
 // ============ GYRO (TILT) STEERING STATE ============
-let gyroEnabled = false;
-try { gyroEnabled = localStorage.getItem('neon_racer_gyro') === 'true'; } catch (e) {}
+const CONTROL_MODES = [
+  { id: 'buttons', label: '🔘 BUTTONS', hint: 'On-screen buttons • Tap left/right = 1 lane' },
+  { id: 'swipe', label: '👆 SWIPE', hint: 'No buttons • Swipe left/right = 1 lane' },
+  { id: 'gyro', label: '📱 GYRO', hint: 'No buttons • Tilt phone to change lanes' }
+];
+let controlMode = 'buttons';
+try { const cm = localStorage.getItem('neon_racer_control'); if (cm && CONTROL_MODES.some(c => c.id === cm)) controlMode = cm; } catch (e) {}
+let gyroEnabled = (controlMode === 'gyro');
+let playerLane = 1, driftHold = 0, gyroLatch = 0, gyroRepeat = 0;
+const swipeTouches = new Map();
+let swipeMouse = null;
+const SWIPE_MIN_PX = 28, GYRO_TRIGGER_DEG = 12, GYRO_RESET_DEG = 6, GYRO_REPEAT_SEC = 0.5;
+function laneCenterX(l) { return roadX + l * laneWidth + laneWidth / 2; }
+function changeLane(dir) {
+  if (currentState !== STATE_PLAYING || tutorialActive) return;
+  const nl = Math.max(0, Math.min(laneCount - 1, playerLane + dir));
+  if (nl === playerLane) return;
+  playerLane = nl; driftHold = 0.6;
+}
+function updateGyroLane(dt) {
+  if (controlMode !== 'gyro' || gyroBaseGamma === null) return;
+  const tilt = gyroCurrentGamma - gyroBaseGamma, mag = Math.abs(tilt), s = Math.sign(tilt);
+  if (mag < GYRO_RESET_DEG) { gyroLatch = 0; gyroRepeat = 0; return; }
+  if (mag >= GYRO_TRIGGER_DEG) {
+    if (gyroLatch !== s) { gyroLatch = s; gyroRepeat = GYRO_REPEAT_SEC; changeLane(s); }
+    else { gyroRepeat -= dt; if (gyroRepeat <= 0) { gyroRepeat = GYRO_REPEAT_SEC; changeLane(s); } }
+  }
+}
+function tutorialLines(st, i) {
+  if (i === 1) {
+    if (controlMode === 'swipe') return ['Swipe LEFT or RIGHT', 'One swipe = one lane'];
+    if (controlMode === 'gyro') return ['Tilt your phone left or right', 'Hold the tilt to keep moving'];
+    return ['Tap LEFT half of screen = lane left', 'Tap RIGHT half = lane right'];
+  }
+  return st.lines;
+}
+function drawControlButtons() {
+  if (controlMode !== 'buttons' || tutorialActive) return;
+  const y = screenHeight - 66;
+  drawBtn(46, y, 60, 60, '#00e5ff', 'rgba(5,24,41,0.7)', '◀', 22);
+  drawBtn(screenWidth - 130, y, 60, 60, '#00e5ff', 'rgba(5,24,41,0.7)', '▶', 22);
+}
 let gyroBaseGamma = null;
 let gyroCurrentGamma = 0;
 const GYRO_DEADZONE_DEG = 3;
@@ -929,7 +969,8 @@ function getActiveBulletCount() {
   if (comboKills >= 20) bonus = 3;
   else if (comboKills >= 10) bonus = 2;
   else if (comboKills >= 5) bonus = 1;
-  return Math.min(6, base + bonus);
+  const cap = (laneCount === 3) ? 4 : 6;
+  return Math.min(cap, base + bonus);
 }
 function checkComboTierUp() {
   const mult = getComboMultiplier();
@@ -1090,7 +1131,7 @@ const ACHIEVEMENTS = [
   A('all_difficulties', 'Triple Threat', 'Score 5,000 on 3, 4 and 5 lanes', 3, () =>
     [lifetimeStats.easyModeBestScore, lifetimeStats.mediumModeBestScore, lifetimeStats.hardModeBestScore].filter(v => (v || 0) >= 5000).length),
   A('weather_master', 'Weather Master', 'Play in all 5 weathers', 5, () => WEATHER_KEYS.filter(k => lifetimeStats.weathersPlayed[k]).length),
-  A('skin_all', 'Full Collection', 'Unlock the first 4 car skins', 4, () => SKINS.slice(0, 4).filter(s => unlockedSkinIds.includes(s.id)).length)
+  A('skin_all', 'Full Collection', 'Unlock the first 4 car skins', 4, () => SKINS.filter(s => ['cyan', 'magenta', 'gold', 'rainbow'].includes(s.id) && unlockedSkinIds.includes(s.id)).length)
 ];
 let unlockedAchievements = {};
 try {
@@ -1276,13 +1317,16 @@ function checkDailyProgress(runE, runT, runS, runC, bossKilled) {
 initDailyChallenge();
 initDailyAchievements();
 
-// SKINS (8 total)
+// SKINS (11 total)
 const SKINS = [
   { id: 'cyan', name: 'Neon Cyan', reqScore: 0, reqDesc: 'Default', bodyTop: '#0a2133', bodyMid: '#05111d', bodyBot: '#02070c', glow: '#00ffff', trail: '#00ffff', accent: '#00e5ff' },
   { id: 'magenta', name: 'Magenta Ghost', reqScore: 3000, reqDesc: 'Reach 3,000 Score', bodyTop: '#300826', bodyMid: '#1a0415', bodyBot: '#0d010b', glow: '#ff007f', trail: '#ff007f', accent: '#ff66c4' },
   { id: 'gold', name: 'Golden Legend', reqScore: 8000, reqDesc: 'Reach 8,000 Score', bodyTop: '#3b2f0a', bodyMid: '#241b05', bodyBot: '#120d02', glow: '#ffd700', trail: '#ffe600', accent: '#fff380' },
+  { id: 'royal', name: 'Royal Gold', reqScore: 12000, reqDesc: 'Reach 12,000 Score', bodyTop: '#26103f', bodyMid: '#15082a', bodyBot: '#0a0415', glow: '#ffc400', trail: '#ffd54a', accent: '#b57bff' },
   { id: 'rainbow', name: 'Rainbow Prism', reqScore: 20000, reqDesc: 'Reach 20,000 Score', bodyTop: '#101030', bodyMid: '#0a0a20', bodyBot: '#050512', glow: 'rainbow', trail: 'rainbow', accent: '#ffffff' },
+  { id: 'neongreen', name: 'Neon Green', reqScore: 35000, reqDesc: 'Reach 35,000 Score', bodyTop: '#0a2a06', bodyMid: '#041703', bodyBot: '#020a01', glow: '#7cff00', trail: '#a6ff4d', accent: '#ccff80' },
   { id: 'crimson', name: 'Crimson Thunder', reqScore: 50000, reqDesc: 'Reach 50,000 Score', bodyTop: '#3b0a0a', bodyMid: '#1a0303', bodyBot: '#0d0101', glow: '#ff2200', trail: '#ff4400', accent: '#ff6633' },
+  { id: 'stealth', name: 'Stealth Black', reqScore: 75000, reqDesc: 'Reach 75,000 Score', bodyTop: '#0e0e10', bodyMid: '#070708', bodyBot: '#020203', glow: '#6b7488', trail: '#8a93a5', accent: '#c0c8d8' },
   { id: 'emerald', name: 'Emerald Viper', reqScore: 100000, reqDesc: 'Reach 100,000 Score', bodyTop: '#0a3b0a', bodyMid: '#031a03', bodyBot: '#010d01', glow: '#00ff44', trail: '#44ff88', accent: '#66ff99' },
   { id: 'shadow', name: 'Shadow Phantom', reqScore: 250000, reqDesc: 'Reach 250,000 Score', bodyTop: '#0a0a0a', bodyMid: '#050505', bodyBot: '#000000', glow: '#8844ff', trail: '#aa66ff', accent: '#cc88ff' },
   { id: 'cosmic', name: 'Cosmic Nova', reqScore: 0, reqAch: true, reqDesc: 'Complete all achievements', bodyTop: '#14063a', bodyMid: '#080320', bodyBot: '#02010a', glow: 'rainbow', trail: 'cosmic', accent: '#ffffff', special: true }
@@ -1419,14 +1463,15 @@ const BOSS_TYPES = [
   { id: 'ice', name: 'ICE BOSS', color: '#00e5ff', emblem: '❄️' },
   { id: 'electric', name: 'ELECTRIC BOSS', color: '#ffe600', emblem: '⚡' }
 ];
-let lastBossThreshold = 0, boss = null, totalBossesDefeated = 0, playerFrozenTimer = 0;
+let lastBossThreshold = 0, boss = null, totalBossesDefeated = 0, playerFrozenTimer = 0, bossClearTimer = 0;
 
 function checkBossSpawn() {
-  if (boss !== null) return;
+  if (boss !== null || bossClearTimer > 0) return;
   const th = Math.floor(score / 5000);
   if (th > 0 && th > lastBossThreshold) spawnBoss();
 }
 function spawnBoss() {
+  if (boss !== null) return;
   lastBossThreshold = Math.floor(score / 5000);
   const isMega = (totalBossesDefeated > 0 && (totalBossesDefeated + 1) % 10 === 0);
   if (isMega) {
@@ -1650,6 +1695,8 @@ function defeatBoss() {
     }
   }
   checkDailyProgress(missionEnemiesKilled, gameTime, score, coinsCollected, true);
+  enemyBullets = enemyBullets.filter(b => !b.isBoss);
+  bossClearTimer = 4.0;
   boss = null;
 }
 
@@ -1703,7 +1750,7 @@ function resize() {
   applyLaneLayout();
   player.y = (currentState === STATE_MENU || currentState >= STATE_GARAGE) ? screenHeight * 0.78 : (screenHeight - player.height - 40);
   if (currentState === STATE_MENU) player.x = roadX + roadW / 2;
-  else clampPlayerToRoad();
+  else { playerLane = Math.max(0, Math.min(laneCount - 1, playerLane)); player.x = laneCenterX(playerLane); }
   stars = Array.from({ length: Math.max(50, Math.floor((screenWidth * screenHeight) / 10000)) }, () => ({ x: Math.random() * screenWidth, y: Math.random() * screenHeight, radius: Math.random() * 1.5 + 0.5, alpha: Math.random() * 0.8 + 0.2, speed: Math.random() * 18 + 6, pulseSpeed: Math.random() * 3 + 1, pulseOffset: Math.random() * Math.PI * 2 }));
   initWeather();
   initRoadDecor();
@@ -1736,7 +1783,7 @@ function setRoad(id) {
   soundCoin();
 }
 
-function resetSteering() { keyLeft = false; keyRight = false; activeTouches.clear(); }
+function resetSteering() { keyLeft = false; keyRight = false; activeTouches.clear(); swipeTouches.clear(); swipeMouse = null; }
 function isSteeringLeft() {
   if (keyLeft) return true;
   for (const touch of activeTouches.values()) { if (touch.x < screenWidth * 0.5) return true; }
@@ -1801,8 +1848,8 @@ window.addEventListener('keydown', e => {
     e.preventDefault(); return;
   }
   if (currentState === STATE_PLAYING) {
-    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { keyLeft = true; e.preventDefault(); }
-    else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { keyRight = true; e.preventDefault(); }
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { if (!e.repeat) changeLane(-1); e.preventDefault(); }
+    else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { if (!e.repeat) changeLane(1); e.preventDefault(); }
     else if (e.key === 'n' || e.key === 'N' || e.key === ' ' || e.key === 'Shift') { activateNitro(); e.preventDefault(); }
   } else if (e.key === ' ' || e.key === 'Enter') {
     handleActionInput(screenWidth / 2, screenHeight / 2); e.preventDefault();
@@ -1824,6 +1871,10 @@ canvas.addEventListener('touchstart', e => {
       if (t.clientX >= mx && t.clientX <= mx + 40 && t.clientY >= py && t.clientY <= py + 40) { toggleSound(); return; }
       if (inNitroBtn(t.clientX, t.clientY)) { activateNitro(); continue; }
     }
+    if (currentState === STATE_PLAYING && !tutorialActive) {
+      if (controlMode === 'buttons') changeLane(t.clientX < screenWidth * 0.5 ? -1 : 1);
+      else if (controlMode === 'swipe') swipeTouches.set(t.identifier, { x: t.clientX, done: false });
+    }
     if (isScrollState(currentState) && !rewardPopup) {
       scrollTouch = { id: t.identifier, startY: t.clientY, lastY: t.clientY, moved: false };
       continue;
@@ -1838,6 +1889,11 @@ canvas.addEventListener('touchmove', e => {
   for (let i = 0; i < e.changedTouches.length; i++) {
     const t = e.changedTouches[i];
     if (activeTouches.has(t.identifier)) activeTouches.set(t.identifier, { x: t.clientX, y: t.clientY });
+    const swt = swipeTouches.get(t.identifier);
+    if (swt && !swt.done && currentState === STATE_PLAYING && controlMode === 'swipe') {
+      const sdx = t.clientX - swt.x;
+      if (Math.abs(sdx) >= SWIPE_MIN_PX) { changeLane(sdx < 0 ? -1 : 1); swt.done = true; }
+    }
     if (scrollTouch && t.identifier === scrollTouch.id) {
       const dy = t.clientY - scrollTouch.lastY; scrollTouch.lastY = t.clientY;
       if (Math.abs(t.clientY - scrollTouch.startY) > 10) scrollTouch.moved = true;
@@ -1851,6 +1907,7 @@ const endTouch = (e, cancelled) => {
   for (let i = 0; i < e.changedTouches.length; i++) {
     const t = e.changedTouches[i];
     activeTouches.delete(t.identifier);
+    swipeTouches.delete(t.identifier);
     if (scrollTouch && t.identifier === scrollTouch.id) {
       if (!cancelled && !scrollTouch.moved && isScrollState(currentState)) handleActionInput(t.clientX, t.clientY);
       scrollTouch = null;
@@ -1869,11 +1926,17 @@ canvas.addEventListener('mousedown', e => {
     if (e.clientX >= px && e.clientX <= px + 40 && e.clientY >= py && e.clientY <= py + 40) { pauseGame(); return; }
     if (e.clientX >= mx && e.clientX <= mx + 40 && e.clientY >= py && e.clientY <= py + 40) { toggleSound(); return; }
     if (inNitroBtn(e.clientX, e.clientY)) { activateNitro(); return; }
-    if (e.clientX < screenWidth * 0.5) keyLeft = true; else keyRight = true;
+    if (controlMode === 'buttons') changeLane(e.clientX < screenWidth * 0.5 ? -1 : 1);
+    else if (controlMode === 'swipe') swipeMouse = { x: e.clientX, done: false };
   }
   handleActionInput(e.clientX, e.clientY);
 });
-window.addEventListener('mouseup', () => { keyLeft = false; keyRight = false; });
+window.addEventListener('mouseup', () => { keyLeft = false; keyRight = false; swipeMouse = null; });
+window.addEventListener('mousemove', e => {
+  if (!swipeMouse || swipeMouse.done || currentState !== STATE_PLAYING || controlMode !== 'swipe') return;
+  const d = e.clientX - swipeMouse.x;
+  if (Math.abs(d) >= SWIPE_MIN_PX) { changeLane(d < 0 ? -1 : 1); swipeMouse.done = true; }
+});
 
 function menuShift() { return Math.min(0, screenHeight / 2 - 232); }
 function menuBtnW(base) { return Math.min(base, screenWidth - 24); }
@@ -1886,40 +1949,24 @@ function handleDeviceOrientation(e) {
 }
 window.addEventListener('deviceorientation', handleDeviceOrientation);
 
-async function toggleGyro() {
-  if (gyroEnabled) {
-    gyroEnabled = false;
-    gyroBaseGamma = null;
-    try { localStorage.setItem('neon_racer_gyro', 'false'); } catch (e) {}
-    soundCoin();
-    showToast('TILT STEERING OFF', '#4a5570');
-    return;
-  }
-  if (typeof DeviceOrientationEvent === 'undefined') {
-    showToast('Tilt not supported on this device', '#ff0055');
-    soundPlayerHit();
-    return;
-  }
-  if (typeof DeviceOrientationEvent.requestPermission === 'function') {
-    try {
-      const resp = await DeviceOrientationEvent.requestPermission();
-      if (resp !== 'granted') {
-        showToast('Tilt permission denied', '#ff0055');
-        soundPlayerHit();
-        return;
-      }
-    } catch (e) {
-      showToast('Tilt not available', '#ff0055');
-      soundPlayerHit();
-      return;
+async function setControlMode(mode) {
+  if (mode === controlMode) { soundCoin(); return; }
+  if (mode === 'gyro') {
+    if (typeof DeviceOrientationEvent === 'undefined') { showToast('Tilt not supported on this device', '#ff0055'); soundPlayerHit(); return; }
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try {
+        const resp = await DeviceOrientationEvent.requestPermission();
+        if (resp !== 'granted') { showToast('Tilt permission denied', '#ff0055'); soundPlayerHit(); return; }
+      } catch (e) { showToast('Tilt not available', '#ff0055'); soundPlayerHit(); return; }
     }
   }
-  gyroEnabled = true;
-  gyroBaseGamma = null;
-  gyroCurrentGamma = 0;
-  try { localStorage.setItem('neon_racer_gyro', 'true'); } catch (e) {}
+  controlMode = mode;
+  gyroEnabled = (mode === 'gyro');
+  gyroBaseGamma = null; gyroCurrentGamma = 0; gyroLatch = 0; gyroRepeat = 0;
+  swipeTouches.clear(); swipeMouse = null;
+  try { localStorage.setItem('neon_racer_control', mode); localStorage.setItem('neon_racer_gyro', gyroEnabled ? 'true' : 'false'); } catch (e) {}
   soundCoin();
-  showToast('TILT STEERING ENABLED', '#39ff14');
+  showToast('CONTROLS: ' + mode.toUpperCase(), '#39ff14');
 }
 
 function handleActionInput(cx, cy) {
@@ -1961,10 +2008,9 @@ function handleActionInput(cx, cy) {
       }
     });
     
-    if (Math.abs(cx - midX) <= 120 && Math.abs(cy - 450) <= 22) {
-      toggleGyro();
-      return;
-    }
+    CONTROL_MODES.forEach((c, i) => {
+      if (Math.abs(cx - (midX + (i - 1) * 106)) <= 50 && Math.abs(cy - 450) <= 19) setControlMode(c.id);
+    });
     if (Math.abs(cx - midX) <= 105 && Math.abs(cy - 530) <= 19) { 
       tutorialDone = false;
       try { localStorage.removeItem('neon_racer_tutorial_done'); } catch (e) {}
@@ -2068,7 +2114,7 @@ function startGame() {
   playerHP = getRunMaxHP(); rapidFireTimer = 0; shieldTimer = 0; screenDamageFlash = 0; playerShootTimer = 0; playerFrozenTimer = 0;
   nitroTimer = 0; nitroCooldown = 0; driftScore = 0; driftStreak = 0; driftCombo = false; driftActive = false; musicTimer = 0;
   comboKills = 0; lastComboTier = 1;
-  lastBossThreshold = 0; boss = null; totalBossesDefeated = 0;
+  lastBossThreshold = 0; boss = null; totalBossesDefeated = 0; bossClearTimer = 0;
   runHitTaken = false; runNoHitTime = 0; runPrevHP = playerHP; achCheckTimer = 0;
   skinCheckTimer = 0;
 
@@ -2089,7 +2135,8 @@ function startGame() {
 
   trafficCars = []; playerBullets = []; enemyBullets = []; coins = []; powerups = []; particles = []; floatingTexts = [];
   nextCarSpawnTimer = 0.8 / getLaneCfg().spawnRateMult; nextCoinSpawnTimer = 1.6; nextPowerupSpawnTimer = 7.0;
-  player.x = roadX + roadW / 2; player.vx = 0; player.tilt = 0; player.y = screenHeight - player.height - 40;
+  playerLane = Math.floor((laneCount - 1) / 2); driftHold = 0; gyroLatch = 0; gyroRepeat = 0; swipeTouches.clear(); swipeMouse = null;
+  player.x = laneCenterX(playerLane); player.vx = 0; player.tilt = 0; player.y = screenHeight - player.height - 40;
   lifetimeStats.totalGames += 1;
   if (gameMode === 'elimination') lifetimeStats.eliminationGames = (lifetimeStats.eliminationGames || 0) + 1;
   else if (gameMode === 'timetrial') lifetimeStats.timetrialGames = (lifetimeStats.timetrialGames || 0) + 1;
@@ -2290,6 +2337,7 @@ function update(dt) {
     if (killStreakTimer <= 0) { killStreakTimer = 0; killStreakCount = 0; }
   }
 
+  if (bossClearTimer > 0) bossClearTimer = Math.max(0, bossClearTimer - dt * slowMotionFactor);
   checkBossSpawn(); updateBoss(dt, slowMotionFactor);
   if (currentState !== STATE_PLAYING) return;
   skinCheckTimer -= dt;
@@ -2314,7 +2362,7 @@ function update(dt) {
       
       const count = getActiveBulletCount();
       const spacing = count > 3 ? 10 : 12;
-      const vxSpacing = count > 2 ? 120 : 0;
+      const vxSpacing = count > 2 ? (laneCount === 3 ? 70 : 120) : 0;
 
       for (let i = 0; i < count; i++) {
         const offsetMultiplier = i - (count - 1) / 2;
@@ -2333,19 +2381,13 @@ function update(dt) {
   }
 
   const freezeFactor = playerFrozenTimer > 0 ? 0.5 : 1.0;
-  let moveDir = 0;
-  if (gyroEnabled && gyroBaseGamma !== null) {
-    const tilt = gyroCurrentGamma - gyroBaseGamma;
-    const mag = Math.abs(tilt);
-    if (mag > GYRO_DEADZONE_DEG) {
-      moveDir = Math.sign(tilt) * Math.min(1, (mag - GYRO_DEADZONE_DEG) / GYRO_MAX_TILT_DEG);
-    }
-  }
+  updateGyroLane(dt * slowMotionFactor);
+  const targetLaneX = laneCenterX(playerLane);
+  const dxToLane = targetLaneX - player.x;
+  let moveDir = Math.abs(dxToLane) > 1 ? Math.sign(dxToLane) : 0;
   
-  if (isSteeringLeft()) moveDir = -1;
-  if (isSteeringRight()) moveDir = 1;
-  
-  driftActive = Math.abs(moveDir) > 0.15;
+  if (driftHold > 0) driftHold -= dt * slowMotionFactor;
+  driftActive = Math.abs(moveDir) > 0.15 || driftHold > 0;
   if (driftActive) { driftStreak += dt * slowMotionFactor; driftCombo = driftStreak >= 3; driftScore += (driftCombo ? 10 : 5) * dt * slowMotionFactor; }
   else { driftStreak = 0; driftCombo = false; }
 
@@ -2376,11 +2418,11 @@ function update(dt) {
     triggerGameOver(); return;
   }
 
-  player.vx = moveDir * getSteerSpeed() * freezeFactor;
-  player.x += player.vx * dt * slowMotionFactor;
+  const steerPx = getSteerSpeed() * freezeFactor;
+  const stepX = steerPx * dt * slowMotionFactor;
+  if (Math.abs(dxToLane) <= stepX) { player.x = targetLaneX; player.vx = 0; }
+  else { player.x += moveDir * stepX; player.vx = moveDir * steerPx; }
   player.tilt += (moveDir * 0.14 - player.tilt) * Math.min(dt * 15, 1);
-  const minX = roadX + player.width / 2 + 6, maxX = roadX + roadW - player.width / 2 - 6;
-  if (player.x < minX) { player.x = minX; player.vx = 0; } else if (player.x > maxX) { player.x = maxX; player.vx = 0; }
 
   const curSkin = getSelectedSkin();
   const trCol = curSkin.trail === 'rainbow' ? getRainbowColor(180)
@@ -2987,6 +3029,7 @@ function drawHUD() {
     }
   }
   drawNitroButton();
+  drawControlButtons();
   game.nearMissPopups.forEach(np => {
     ctx.save();
     ctx.globalAlpha = Math.max(np.alpha, 0);
@@ -3024,7 +3067,7 @@ function drawTutorial() {
   ctx.fillText(st.title, L.midX, L.cy0 + 122);
   ctx.shadowBlur = 0;
   ctx.fillStyle = '#ffffff';
-  st.lines.forEach((ln, i) => {
+  tutorialLines(st, tutorialStep).forEach((ln, i) => {
     if (!ln) return;
     fitFont(ln, L.cw - 30, 14, '');
     ctx.fillText(ln, L.midX, L.cy0 + 160 + i * 24);
@@ -3218,13 +3261,16 @@ function drawSettings() {
   volRow('🎵 MUSIC VOLUME', 265, musicVolPct, '#ff66c4');
   volRow('🔊 SFX VOLUME', 375, sfxVolPct, '#39ff14');
 
-  // GYRO (TILT) STEERING TOGGLE
-  const gyroCol = gyroEnabled ? '#39ff14' : '#4a5570';
-  const gyroBg  = gyroEnabled ? '#0f2a10' : '#0a0d1e';
-  drawBtn(midX, 450, 240, 38, gyroCol, gyroBg, '📱 TILT STEERING: ' + (gyroEnabled ? 'ON' : 'OFF'), 13);
-  ctx.fillStyle = gyroEnabled ? '#8aff75' : '#667';
-  ctx.font = '9.5px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(gyroEnabled ? 'Hold still to calibrate • Tilt to steer' : 'Tap to enable tilt (gyro) steering', midX, 478);
+  // CONTROL MODE SELECTOR
+  ctx.fillStyle = '#00ffff'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('🎮 CONTROL MODE', midX, 420);
+  CONTROL_MODES.forEach((c, i) => {
+    const sel = controlMode === c.id;
+    drawBtn(midX + (i - 1) * 106, 450, 100, 38, sel ? '#39ff14' : '#4a5570', sel ? '#0f2a10' : '#0a0d1e', c.label, 12);
+  });
+  const curCM = CONTROL_MODES.find(c => c.id === controlMode) || CONTROL_MODES[0];
+  ctx.fillStyle = '#8aff75'; ctx.font = '9.5px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(curCM.hint, midX, 478);
 
   drawBtn(midX, 530, 210, 38, '#00ffff', '#0a1d30', '📖 REPLAY TUTORIAL', 13);
   ctx.restore();
