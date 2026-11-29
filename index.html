@@ -836,12 +836,11 @@ const UPGRADE_DEFS = {
   shield: { id: 'shield', name: 'SHIELD DURATION', icon: '🛡️', max: 3, costs: [300, 800, 1500], desc: '+2 Sec duration per level' },
   engine: { id: 'engine', name: 'ENGINE', icon: '🏎️', max: 5, costs: [200, 500, 1000, 2000, 4000], desc: '+10% Top Speed per level' },
   tires: { id: 'tires', name: 'TIRES', icon: '🌀', max: 5, costs: [150, 400, 800, 1500, 3000], desc: '+5% Steering per level' },
-  nitrous: { id: 'nitrous', name: 'NITROUS', icon: '🔥', max: 3, costs: [500, 1500, 3000], desc: '+2s Nitro Boost per level' },
-  multiShot: { id: 'multiShot', name: 'MULTI-SHOT', icon: '🔱', max: 3, costs: [1000, 2500, 5000], desc: '+1 Base Bullet per level (Max 6)' }
+  nitrous: { id: 'nitrous', name: 'NITROUS', icon: '🔥', max: 3, costs: [500, 1500, 3000], desc: '+2s Nitro Boost per level' }
 };
-const UPGRADE_KEYS = ['speed', 'fireRate', 'hp', 'shield', 'engine', 'tires', 'nitrous', 'multiShot'];
-let upgrades = { speed: 0, fireRate: 0, hp: 0, shield: 0, engine: 0, tires: 0, nitrous: 0, multiShot: 0 };
-try { const su = localStorage.getItem('neon_racer_upgrades'); if (su) upgrades = Object.assign(upgrades, JSON.parse(su)); } catch (e) {}
+const UPGRADE_KEYS = ['speed', 'fireRate', 'hp', 'shield', 'engine', 'tires', 'nitrous'];
+let upgrades = { speed: 0, fireRate: 0, hp: 0, shield: 0, engine: 0, tires: 0, nitrous: 0 };
+try { const su = localStorage.getItem('neon_racer_upgrades'); if (su) { upgrades = Object.assign(upgrades, JSON.parse(su)); delete upgrades.multiShot; } } catch (e) {}
 function saveUpgrades() { try { localStorage.setItem('neon_racer_upgrades', JSON.stringify(upgrades)); } catch (e) {} }
 function upgradesMaxedCount() { return UPGRADE_KEYS.filter(k => (upgrades[k] || 0) >= UPGRADE_DEFS[k].max).length; }
 function getMaxHP() { return 3 + (upgrades.hp || 0); }
@@ -962,19 +961,15 @@ function getComboColor(tier) {
   if (tier >= 2) return '#ffd700';
   return '#00ffff';
 }
-// NAYA FUNCTION: Dynamic Bullet Count (Combo Overdrive)
+// Dynamic Bullet Count (Combo Overdrive): 2 base, combo kills se 3 -> 4 -> 5
+// Strict caps: 3 lanes = 3, 4 lanes = 4, 5 lanes = 5
 function getActiveBulletCount() {
-  const base = 2 + (upgrades.multiShot || 0);
-  let bonus = 0;
-  if (comboKills >= 20) bonus = 3;
-  else if (comboKills >= 10) bonus = 2;
-  else if (comboKills >= 5) bonus = 1;
-  const totalBullets = base + bonus;
-  // Strict caps: 3 lanes = 4, 4 lanes = 5, 5 lanes = 6
-  let maxCap = 4;
-  if (laneCount === 4) maxCap = 5;
-  else if (laneCount >= 5) maxCap = 6;
-  return Math.min(totalBullets, maxCap);
+  let bullets = 2;
+  if (comboKills >= 20) bullets = 5;
+  else if (comboKills >= 10) bullets = 4;
+  else if (comboKills >= 5) bullets = 3;
+  const maxCap = Math.max(3, Math.min(5, laneCount));
+  return Math.min(bullets, maxCap);
 }
 function checkComboTierUp() {
   const mult = getComboMultiplier();
