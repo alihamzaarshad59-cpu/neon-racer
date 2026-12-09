@@ -457,11 +457,13 @@ const GYRO_DEADZONE_DEG = 3;
 const GYRO_MAX_TILT_DEG = 25;
 
 // RACING MODES
+// FIX 2: Drift scoring buffed 3x (+15/s steering, +30/s combo)
+const DRIFT_RATE_BASE = 15, DRIFT_RATE_COMBO = 30;
 const MODES = [
   { id: 'classic', name: 'CLASSIC', icon: '🏁', color: '#00ffff', desc: 'Normal gameplay - all features' },
   { id: 'timetrial', name: 'TIME TRIAL', icon: '⏱️', color: '#ffe600', desc: 'Survive 30 seconds - highest score wins' },
   { id: 'elimination', name: 'ELIMINATION', icon: '💀', color: '#ff0055', desc: 'Deadly traffic - 1 hit = death - 2x score' },
-  { id: 'drift', name: 'DRIFT', icon: '🌪️', color: '#b026ff', desc: 'No shooting - +5/s steering, +10/s combo' }
+  { id: 'drift', name: 'DRIFT', icon: '🌪️', color: '#b026ff', desc: 'No shooting, no bosses - +' + DRIFT_RATE_BASE + '/s steering, +' + DRIFT_RATE_COMBO + '/s combo' }
 ];
 const TIME_TRIAL_DURATION = 30;
 let gameMode = 'classic';
@@ -1464,8 +1466,17 @@ const BOSS_TYPES = [
 ];
 let lastBossThreshold = 0, boss = null, totalBossesDefeated = 0, playerFrozenTimer = 0, bossClearTimer = 0;
 
+// FIX 3: Boss fight score pacing
+// scoreDistance = distance that counts toward score (slowed while a boss is alive).
+// distanceTraveled is kept separate so speed ramp-up is NOT affected.
+const BOSS_SCORE_SLOW = 0.1;   // 10% score gain from distance during a boss fight
+const BOSS_BREATHER = 6.0;     // seconds of calm after a boss dies
+let scoreDistance = 0, bossScoreSync = false;
+
 function checkBossSpawn() {
-  if (boss !== null || bossClearTimer > 0) return;
+  // FIX 1: No bosses in Drift mode (player can't shoot)
+  if (gameMode === 'drift') return;
+  if (boss !== null || bossClearTimer > 0 || bossScoreSync) return;
   const th = Math.floor(score / 5000);
   if (th > 0 && th > lastBossThreshold) spawnBoss();
 }
@@ -1695,7 +1706,9 @@ function defeatBoss() {
   }
   checkDailyProgress(missionEnemiesKilled, gameTime, score, coinsCollected, true);
   enemyBullets = enemyBullets.filter(b => !b.isBoss);
-  bossClearTimer = 4.0;
+  // FIX 3: breathing room + re-sync threshold after the boss bonus lands in score
+  bossClearTimer = BOSS_BREATHER;
+  bossScoreSync = true;
   boss = null;
 }
 
@@ -2106,14 +2119,14 @@ function startGame() {
   flushCoins();
   initDailyChallenge(); initDailyAchievements(); currentState = STATE_PLAYING;
   applyLaneLayout();
-  score = 0; bonusScore = 0; distanceTraveled = 0; coinsCollected = 0; gameTime = 0; gameOverReason = 'crash';
+  score = 0; bonusScore = 0; distanceTraveled = 0; scoreDistance = 0; coinsCollected = 0; gameTime = 0; gameOverReason = 'crash';
   bestScoreBeforeRun = bestScore;
   bestDiffBeforeRun = bestByDiff[diffKey()] || 0;
   currentSpeed = 300 * getSpeedMult() * getLaneCfg().speedMult;
   playerHP = getRunMaxHP(); rapidFireTimer = 0; shieldTimer = 0; screenDamageFlash = 0; playerShootTimer = 0; playerFrozenTimer = 0;
   nitroTimer = 0; nitroCooldown = 0; driftScore = 0; driftStreak = 0; driftCombo = false; driftActive = false; musicTimer = 0;
   comboKills = 0; lastComboTier = 1;
-  lastBossThreshold = 0; boss = null; totalBossesDefeated = 0; bossClearTimer = 0;
+  lastBossThreshold = 0; boss = null; totalBossesDefeated = 0; bossClearTimer = 0; bossScoreSync = false;
   runHitTaken = false; runNoHitTime = 0; runPrevHP = playerHP; achCheckTimer = 0;
   skinCheckTimer = 0;
 
@@ -2387,7 +2400,8 @@ function update(dt) {
   
   if (driftHold > 0) driftHold -= dt * slowMotionFactor;
   driftActive = Math.abs(moveDir) > 0.15 || driftHold > 0;
-  if (driftActive) { driftStreak += dt * slowMotionFactor; driftCombo = driftStreak >= 3; driftScore += (driftCombo ? 10 : 5) * dt * slowMotionFactor; }
+  // FIX 2: buffed drift score rate (3x)
+  if (driftActive) { driftStreak += dt * slowMotionFactor; driftCombo = driftStreak >= 3; driftScore += (driftCombo ? DRIFT_RATE_COMBO : DRIFT_RATE_BASE) * dt * slowMotionFactor; }
   else { driftStreak = 0; driftCombo = false; }
 
   const laneCfg = getLaneCfg();
@@ -2397,11 +2411,20 @@ function update(dt) {
   currentSpeed = spd;
   const roadTravel = currentSpeed * dt * slowMotionFactor;
   distanceTraveled += roadTravel;
+  // FIX 3: score-distance grows only 10% while a boss is alive
+  const scoreTravelMult = boss !== null ? BOSS_SCORE_SLOW : 1.0;
+  scoreDistance += roadTravel * scoreTravelMult;
   const dMult = laneCfg.scoreMult;
   if (gameMode === 'drift') score = Math.floor((Math.floor(driftScore) + coinsCollected * 5) * dMult);
   else {
-    const baseScore = Math.floor((distanceTraveled / 30) * getWeatherScoreMultiplier()) + coinsCollected * 5;
+    const baseScore = Math.floor((scoreDistance / 30) * getWeatherScoreMultiplier()) + coinsCollected * 5;
     score = Math.floor((baseScore + bonusScore) * (gameMode === 'elimination' ? 2 : 1) * dMult);
+  }
+  // FIX 3: after a boss dies, mark all thresholds already passed as "used"
+  // so the boss-kill bonus can't instantly trigger the next boss.
+  if (bossScoreSync) {
+    lastBossThreshold = Math.max(lastBossThreshold, Math.floor(score / 5000));
+    bossScoreSync = false;
   }
   if (score > bestScore) bestScore = score;
   roadScrollOffset = (roadScrollOffset + roadTravel) % 60;
@@ -2541,6 +2564,7 @@ function update(dt) {
           destroyed = true; comboKills += 1; const mult = getComboMultiplier(); checkComboTierUp();
           registerKillStreak();
           const pts = Math.round(10 * mult * laneCfg.scoreMult); bonusScore += pts; distanceTraveled += 300; missionEnemiesKilled += 1; lifetimeStats.totalEnemies += 1;
+          scoreDistance += 300 * (boss !== null ? BOSS_SCORE_SLOW : 1.0);
           dailyBump('enemies', 1);
           soundEnemyExplosion();
           floatingTexts.push({ text: '+' + pts + (mult > 1 ? (' x' + mult) : ''), x: car.x, y: car.y, vy: 55, alpha: 1, decay: 1.8, color: getComboColor(mult) });
@@ -2999,7 +3023,7 @@ function drawHUD() {
   }
   if (gameMode === 'drift' && driftActive) {
     ctx.font = '900 13px sans-serif'; ctx.fillStyle = driftCombo ? '#39ff14' : '#b026ff'; ctx.textAlign = 'center';
-    ctx.fillText(driftCombo ? '🌪️ DRIFT COMBO +10/s' : '🌪️ DRIFT +5/s', screenWidth / 2, comboKills >= 10 ? 104 : 86);
+    ctx.fillText(driftCombo ? '🌪️ DRIFT COMBO +' + DRIFT_RATE_COMBO + '/s' : '🌪️ DRIFT +' + DRIFT_RATE_BASE + '/s', screenWidth / 2, comboKills >= 10 ? 104 : 86);
   }
   if (boss) {
     if (boss.isMega) {
