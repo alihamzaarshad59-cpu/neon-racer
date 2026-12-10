@@ -47,6 +47,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #050714; f
 <body>
 <canvas id="gameCanvas"></canvas>
 <div id="gameOverHook"></div>
+<script src="ads.bundle.js"></script>
 <script>
 'use strict';
 (function () {
@@ -233,6 +234,14 @@ function soundStart() { playTone(523.25, 'triangle', 0.12, 0.15, 0.001); setTime
 // STATES
 const STATE_MENU = 0, STATE_PLAYING = 1, STATE_GAMEOVER = 2, STATE_GARAGE = 3, STATE_PAUSED = 4, STATE_ACHIEVEMENTS = 5, STATE_SETTINGS = 6, STATE_MODE = 7;
 let currentState = STATE_MENU, gameOverTimestamp = 0, gameOverReason = 'crash';
+
+// ===== ADS STATE (NeonAds / AdMob) =====
+let gameOverCount = 0;          // total deaths this session (interstitial every 3rd)
+let revivedThisRun = false;     // rewarded REVIVE already used in this run
+let doubleCoinsUsed = false;    // rewarded 2X COINS already used in this run
+let adBonusCoins = 0;           // extra coins granted by 2X COINS this run (display only)
+let adBusyUntil = 0;            // blocks double taps while an ad is opening
+let hookShiftApplied = 0;       // current vertical shift of the #gameOverHook element
 const canvas = document.getElementById('gameCanvas'), ctx = canvas.getContext('2d');
 let screenWidth = 0, screenHeight = 0, dpr = 1, roadX = 0, roadW = 0, laneWidth = 0, roadScrollOffset = 0;
 let currentSpeed = 300, distanceTraveled = 0, score = 0, bonusScore = 0, bestScore = 0, bestScoreBeforeRun = 0, coinsCollected = 0, gameTime = 0;
@@ -2107,16 +2116,102 @@ function handleActionInput(cx, cy) {
   } else if (currentState === STATE_ACHIEVEMENTS) {
     if (Math.abs(cx - midX) <= 58 && Math.abs(cy - 86) <= 17) { returnToMainMenu(); return; }
   } else if (currentState === STATE_GAMEOVER) {
-    if (performance.now() - gameOverTimestamp >= 400) {
-      if (Math.abs(cx - midX) <= 105 && Math.abs(cy - (midY + 174)) <= 26) { returnToMainMenu(); return; }
-      if (Math.abs(cx - midX) <= 105 && Math.abs(cy - (midY + 116)) <= 26) { startGame(); return; }
+    const nowMs = performance.now();
+    if (nowMs < adBusyUntil) return; // an ad is opening, ignore taps
+    if (nowMs - gameOverTimestamp >= 400) {
+      const L = getGameOverLayout(), gy = cy - L.shift;
+      for (let i = 0; i < L.buttons.length; i++) {
+        const b = L.buttons[i];
+        if (Math.abs(cx - midX) <= L.adW / 2 && Math.abs(gy - b.y) <= L.adH / 2 + 3) {
+          if (b.id === 'revive') watchAdRevive(); else watchAdDoubleCoins();
+          return;
+        }
+      }
+      if (Math.abs(cx - midX) <= 105 && Math.abs(gy - L.menuY) <= 26) { returnToMainMenu(); return; }
+      if (Math.abs(cx - midX) <= 105 && Math.abs(gy - L.retryY) <= 26) { startGame(); return; }
+      if (L.buttons.length && gy > L.menuY + 30) return; // missed tap near ad buttons: don't restart by accident
       startGame();
     }
   }
 }
 
+// ============ REWARDED ADS (NeonAds) ============
+function adsAvailable() {
+  return !!(window.NeonAds && typeof window.NeonAds.showRewarded === 'function');
+}
+function canShowReviveBtn() { return !revivedThisRun && gameOverReason !== 'time' && adsAvailable(); }
+function canShowDoubleBtn() { return !doubleCoinsUsed && coinsCollected > 0 && adsAvailable(); }
+
+// Layout shared by drawing and tap detection (so they never go out of sync).
+// Positions are unshifted; `shift` moves everything up on short screens so ad buttons stay visible.
+function getGameOverLayout() {
+  const midX = screenWidth / 2, midY = screenHeight / 2;
+  const adW = Math.min(240, screenWidth - 40), adH = 40, adGap = 50;
+  const retryY = midY + 116, menuY = midY + 174;
+  const ids = [];
+  if (canShowReviveBtn()) ids.push('revive');
+  if (canShowDoubleBtn()) ids.push('double');
+  const buttons = ids.map((id, i) => ({ id: id, y: menuY + 58 + i * adGap }));
+  const bottom = buttons.length ? buttons[buttons.length - 1].y + adH / 2 : menuY + 24;
+  const topY = midY - 180, limit = screenHeight - 14;
+  let shift = 0;
+  if (bottom > limit) shift = -Math.min(bottom - limit, Math.max(0, topY - 8));
+  return { shift: shift, retryY: retryY, menuY: menuY, adW: adW, adH: adH, buttons: buttons };
+}
+
+function watchAdRevive() {
+  const now = performance.now();
+  if (now < adBusyUntil || !canShowReviveBtn()) return;
+  adBusyUntil = now + 1500;
+  try {
+    window.NeonAds.showRewarded(() => {
+      if (revivedThisRun || currentState !== STATE_GAMEOVER) return;
+      revivedThisRun = true;
+      reviveRun();
+    });
+  } catch (e) { adBusyUntil = 0; }
+}
+
+function watchAdDoubleCoins() {
+  const now = performance.now();
+  if (now < adBusyUntil || !canShowDoubleBtn()) return;
+  adBusyUntil = now + 1500;
+  try {
+    window.NeonAds.showRewarded(() => {
+      if (doubleCoinsUsed) return;
+      doubleCoinsUsed = true;
+      const bonus = coinsCollected;
+      if (bonus > 0) {
+        totalCoins += bonus; adBonusCoins += bonus;
+        lifetimeStats.totalCoins += bonus;
+        saveCoins(); flushCoins(); saveStats();
+        try { checkAchievements(); } catch (e) {}
+        soundCoin();
+      }
+      showToast('+' + bonus + ' BONUS COINS! 🪙', '#ffd700');
+    });
+  } catch (e) { adBusyUntil = 0; }
+}
+
+function reviveRun() {
+  playerHP = 1; gameOverReason = 'crash';
+  trafficCars = []; enemyBullets = []; playerBullets = [];
+  shieldTimer = 3; playerFrozenTimer = 0; screenDamageFlash = 0; nitroTimer = 0; nitroCooldown = 0;
+  clearScreenShake(); resetSteering();
+  playerLane = Math.floor((laneCount - 1) / 2); driftHold = 0; gyroLatch = 0; gyroRepeat = 0; gyroBaseGamma = null;
+  player.x = laneCenterX(playerLane); player.vx = 0; player.tilt = 0; player.y = screenHeight - player.height - 40;
+  nextCarSpawnTimer = 1.2 / getLaneCfg().spawnRateMult; nearMissCooldown = 0;
+  runPrevHP = playerHP; runHitTaken = true;
+  const hookEl = document.getElementById('gameOverHook');
+  if (hookEl) hookEl.style.display = 'none';
+  floatingTexts.push({ text: 'REVIVED! 🛡️ 3s SHIELD', x: player.x, y: player.y - 50, vy: 45, alpha: 1, decay: 1.2, color: '#39ff14' });
+  currentState = STATE_PLAYING;
+  initAudio(); startEngineSound(); soundPowerup();
+}
+
 function startGame() {
   flushCoins();
+  revivedThisRun = false; doubleCoinsUsed = false; adBonusCoins = 0; adBusyUntil = 0;
   initDailyChallenge(); initDailyAchievements(); currentState = STATE_PLAYING;
   applyLaneLayout();
   score = 0; bonusScore = 0; distanceTraveled = 0; scoreDistance = 0; coinsCollected = 0; gameTime = 0; gameOverReason = 'crash';
@@ -2168,6 +2263,7 @@ function startGame() {
 
 function triggerGameOver() {
   flushCoins();
+  gameOverCount++;
   const timeUp = gameOverReason === 'time';
   currentState = STATE_GAMEOVER; gameOverTimestamp = performance.now(); resetSteering();
   stopEngineSound();
@@ -2227,6 +2323,13 @@ function triggerGameOver() {
   for (let i = 0; i < 45; i++) {
     const a = Math.random() * Math.PI * 2, s = Math.random() * 260 + 40;
     particles.push({ x: player.x, y: player.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, size: 4, color: timeUp ? (Math.random() > 0.4 ? '#39ff14' : '#00ffff') : (Math.random() > 0.4 ? '#ff0055' : '#00ffff'), alpha: 1, decay: 1.8 });
+  }
+
+  // INTERSTITIAL AD: every 3rd game over, right after the game over screen is shown
+  if (gameOverCount % 3 === 0) {
+    try {
+      if (window.NeonAds && typeof window.NeonAds.showInterstitial === 'function') window.NeonAds.showInterstitial();
+    } catch (e) {}
   }
 }
 
@@ -3466,6 +3569,13 @@ function drawPause() {
 
 function drawGameOver() {
   ctx.save(); ctx.fillStyle = 'rgba(10,2,12,0.84)'; ctx.fillRect(-20, -20, screenWidth + 40, screenHeight + 40);
+  const L = getGameOverLayout();
+  ctx.translate(0, L.shift);
+  const hookElShift = document.getElementById('gameOverHook');
+  if (hookElShift && hookShiftApplied !== L.shift) {
+    hookElShift.style.transform = 'translate(-50%, ' + (80 + L.shift) + 'px)';
+    hookShiftApplied = L.shift;
+  }
   const midX = screenWidth / 2, midY = screenHeight / 2, timeUp = gameOverReason === 'time', md = getMode(), gcfg = getLaneCfg();
   ctx.textAlign = 'center'; ctx.font = 'bold 12px sans-serif'; ctx.fillStyle = md.color;
   ctx.fillText(md.icon + ' ' + md.name + ' MODE', midX, midY - 165);
@@ -3483,12 +3593,17 @@ function drawGameOver() {
   ctx.font = 'bold 13px sans-serif'; ctx.fillStyle = '#ffd700';
   ctx.fillText('BEST SCORE: ' + (lifetimeStats.bestScore || bestScore), midX, cy + 78);
   ctx.fillStyle = '#ffe600';
-  ctx.fillText('RUN COINS: +' + coinsCollected + ' • TOTAL: 🪙 ' + totalCoins, midX, cy + 96);
+  ctx.fillText('RUN COINS: +' + (coinsCollected + adBonusCoins) + ' • TOTAL: 🪙 ' + totalCoins, midX, cy + 96);
   ctx.fillStyle = '#ffb347';
   ctx.fillText('🏆 MILESTONES: ' + milestonesReached, midX, cy + 114);
   const rdy = performance.now() - gameOverTimestamp >= 400;
   drawBtn(midX, midY + 116, 190, 48, rdy ? '#ff007f' : '#666', rdy ? '#2a0a20' : '#1a1a24', 'RETRY', 19);
   drawBtn(midX, midY + 174, 190, 48, rdy ? '#00ffff' : '#666', rdy ? '#051829' : '#1a1a24', '🏠 MAIN MENU', 18);
+  L.buttons.forEach(b => {
+    const isRev = b.id === 'revive';
+    const col = isRev ? '#39ff14' : '#ffd700', bg = isRev ? '#0b2a0c' : '#2a2208';
+    drawBtn(midX, b.y, L.adW, L.adH, rdy ? col : '#666', rdy ? bg : '#1a1a24', isRev ? '🎬 WATCH AD: REVIVE' : '🪙 WATCH AD: 2X COINS', 14);
+  });
   ctx.restore();
 }
 
